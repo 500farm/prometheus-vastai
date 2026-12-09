@@ -9,6 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	jsonv2 "github.com/go-json-experiment/json"
+	"github.com/go-json-experiment/json/jsontext"
 )
 
 // when non-empty, makes vastApiCallRaw read from files instead of the network
@@ -58,27 +61,29 @@ func downloadTestData() {
 	}
 
 	type fetch struct {
-		name     string
-		file     string
-		endpoint string
-		args     url.Values
-		timeout  time.Duration
+		name string
+		file string
+		get  func() ([]byte, error)
+	}
+
+	raw := func(endpoint string, args url.Values, timeout time.Duration) func() ([]byte, error) {
+		return func() ([]byte, error) { return vastApiCallRaw(endpoint, args, timeout) }
 	}
 
 	for _, f := range []fetch{
-		{"bundles (offers)", testFileBundles, "bundles",
+		{"bundles (offers)", testFileBundles, raw("bundles",
 			url.Values{"q": {`{"external":{"eq":"false"},"type":"on-demand","disable_bundling":true}`}},
-			bundleTimeout},
-		{"machines", testFileMachines, "machines", nil, defaultTimeout},
-		{"instances", testFileInstances, "instances", nil, defaultTimeout},
-		{"invoices", testFileInvoices, "users/current/invoices", nil, defaultTimeout},
-		{"invoices (lifetime)", testFileInvoices2, "invoices",
+			bundleTimeout)},
+		{"machines", testFileMachines, raw("machines", nil, defaultTimeout)},
+		{"instances", testFileInstances, instancesTestData},
+		{"invoices", testFileInvoices, raw("users/current/invoices", nil, defaultTimeout)},
+		{"invoices (lifetime)", testFileInvoices2, raw("invoices",
 			url.Values{"select_cols": {jsonArg([]string{"when", "amount_cents"})}},
-			defaultTimeout},
+			defaultTimeout)},
 	} {
 		log.Printf("INFO: Downloading %s...", f.name)
 
-		body, err := vastApiCallRaw(f.endpoint, f.args, f.timeout)
+		body, err := f.get()
 		if err != nil {
 			log.Fatalf("ERROR: Failed to fetch %s: %v", f.name, err)
 		}
@@ -94,6 +99,18 @@ func downloadTestData() {
 	}
 
 	log.Println("INFO: All test data downloaded to", dir)
+}
+
+// All pages of /instances merged into one response without `next_token`,
+// so that getMyInstancesRaw() reads it back as a single, last page.
+func instancesTestData() ([]byte, error) {
+	rows, err := getMyInstancesRaw()
+	if err != nil {
+		return nil, err
+	}
+	return jsonv2.Marshal(struct {
+		Instances []jsontext.Value `json:"instances"`
+	}{rows})
 }
 
 func testFetchAllEndpoints(mux http.Handler) {

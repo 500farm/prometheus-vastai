@@ -93,13 +93,10 @@ func getVastAiInfo(masterUrl string) VastAiApiResults {
 	}
 	time.Sleep(queryInterval)
 
-	var response2 struct {
-		Instances []VastAiInstance `json:"instances"`
-	}
-	if err := vastApiCall(&response2, "instances", nil, defaultTimeout); err != nil {
+	if instances, err := getMyInstances(); err != nil {
 		log.Println("ERROR:", err)
 	} else {
-		result.myInstances = &response2.Instances
+		result.myInstances = &instances
 	}
 	time.Sleep(queryInterval)
 
@@ -115,6 +112,68 @@ func getVastAiInfo(masterUrl string) VastAiApiResults {
 
 func (instance *VastAiInstance) isDefaultJob() bool {
 	return instance.BundleId == nil
+}
+
+// /api/v1/instances/ (v0 returns 410 Gone since Dec 2026) is keyset-paginated: at most
+// 25 rows per page, and the next page is requested by passing the previous response's
+// `next_token` back as `after_token`. The rows themselves have the same fields as v0.
+const instancesPageSize = 25
+const instancesMaxPages = 40
+
+func getMyInstances() ([]VastAiInstance, error) {
+	rows, err := getMyInstancesRaw()
+	if err != nil {
+		return nil, err
+	}
+	instances := make([]VastAiInstance, len(rows))
+	for i, row := range rows {
+		if err := jsonv2.Unmarshal(row, &instances[i], jsontext.AllowDuplicateNames(true)); err != nil {
+			logErrorBody(row)
+			return nil, err
+		}
+	}
+	return instances, nil
+}
+
+// Returns all pages or an error, never a partial list: the account collector deletes
+// the metrics of every instance missing from the list.
+func getMyInstancesRaw() ([]jsontext.Value, error) {
+	args := url.Values{
+		"limit":    {strconv.Itoa(instancesPageSize)},
+		"order_by": {jsonArg([]map[string]string{{"col": "id", "dir": "asc"}})},
+	}
+	var rows []jsontext.Value
+	for page := 1; ; page++ {
+		var response struct {
+			Instances []jsontext.Value `json:"instances"`
+			NextToken string           `json:"next_token"`
+		}
+		if err := vastApiCall(&response, "instances", args, defaultTimeout); err != nil {
+			return nil, err
+		}
+		rows = append(rows, response.Instances...)
+		if response.NextToken == "" {
+			return rows, nil
+		}
+		if page >= instancesMaxPages {
+			return nil, fmt.Errorf("endpoint /instances: still paginating after %d pages", page)
+		}
+		args.Set("after_token", response.NextToken)
+		time.Sleep(time.Second)
+	}
+}
+
+// Endpoints served under /api/v1/ instead of /api/v0/.
+var apiV1Endpoints = map[string]bool{
+	"instances": true,
+}
+
+func apiUrl(endpoint string) string {
+	version := "v0"
+	if apiV1Endpoints[endpoint] {
+		version = "v1"
+	}
+	return "https://console.vast.ai/api/" + version + "/" + endpoint + "/"
 }
 
 func vastApiCall(result any, endpoint string, args url.Values, timeout time.Duration) error {
@@ -151,7 +210,7 @@ func vastApiCallRaw(endpoint string, args url.Values, timeout time.Duration) ([]
 
 	start := time.Now()
 
-	url := "https://console.vast.ai/api/v0/" + endpoint + "/?" + args.Encode()
+	url := apiUrl(endpoint) + "?" + args.Encode()
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err

@@ -217,7 +217,7 @@ Both V1 and V2 collectors are embedded in `VastAiGlobalCollector` and `VastAiAcc
 
 ## External Dependencies
 
-- **Vast.ai API** (`console.vast.ai/api/v0/`) — requires API key (`--key`). Endpoints used: `bundles`, `machines`, `instances`, `users/current/invoices`.
+- **Vast.ai API** (`console.vast.ai/api/v0/`, except `instances` on `/api/v1/` — see `apiV1Endpoints` in `api.go`) — requires API key (`--key`). Endpoints used: `bundles`, `machines`, `instances`, `users/current/invoices`, `invoices`.
 - **MaxMind GeoIP** (optional, `--maxmind-key=USERID:KEY`) — web service for IP geolocation. Results are cached to `{state-dir}/.vastai_geo_cache` to avoid repeated lookups.
 
 ## Things to Know
@@ -245,6 +245,7 @@ Both V1 and V2 collectors are embedded in `VastAiGlobalCollector` and `VastAiAcc
 - **The geo cache** is persisted to disk so MaxMind isn't re-queried for known IPs across restarts.
 - **`--master-url`** allows slave instances to fetch offer data from a master exporter instead of hitting Vast.ai directly, reducing API load. The slave sends `If-Modified-Since` on subsequent requests; if the master returns 304, the slave keeps its cached data and skips reprocessing. The default `--update-interval` is 5s in master mode (vs 1m when hitting the Vast.ai API directly).
 - **State files** are stored in `--state-dir` (default `$HOME`): `.vastai_geo_cache`, `.vastai_last_payouts`.
+- **`/instances` is on API v1 and paginated.** Vast.ai retired `GET /api/v0/instances/` around 2026-12-07 (HTTP 410 `deprecated_endpoint`). `getMyInstances()` (`api.go`) calls `/api/v1/instances/` with `limit=25` (the server maximum) and `order_by` id asc, and follows the cursor: the response's `next_token` goes back as the **`after_token`** request param (a `next_token` param is silently ignored and returns page 1 again). The rows have the same fields as v0. It returns every page or an error, never a partial list, because `UpdateMachinesAndInstances()` deletes the metrics of any instance missing from the list. `--download-test-data` saves all pages merged into one response without `next_token`; the old v0 fixture (`{"instances_found":0,"instances":[]}`) still parses.
 - **The API key is redacted from logs.** `vastApiCallRaw()` logs every request URL, which carries `api_key=` as a query param; `redactApiKey()` (`api.go`) replaces it before logging. Keep any new URL logging behind it. Note the key is still visible in `docker inspect` output, since it is passed as a command-line flag.
 - **Static analysis**: the project passes `golangci-lint run ./...` cleanly. Keep it that way.
 
